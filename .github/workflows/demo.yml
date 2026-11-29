@@ -1,0 +1,54 @@
+# DEMO para la exposición final (rama demo-andres; no se fusiona con main).
+# Caso ilustrativo MiCrédito Ágil sobre el dataset Davronov.
+name: "Demo · Andrés: ¿lo puedo demostrar? (grafo y reporte)"
+
+on:
+  push:
+    branches: [demo-andres]
+  workflow_dispatch:
+
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    env:
+      DVC_REMOTE_USER: ${{ secrets.DAGSHUB_USER }}
+      DVC_REMOTE_PASSWORD: ${{ secrets.DAGSHUB_TOKEN }}
+      FAIRGATE_COLOR: "1"
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Instalar fairgate
+        run: pip install -r requirements.lock.txt && pip install -e . --no-deps
+      - name: Descargar el dataset (DVC)
+        run: |
+          dvc remote modify origin --local auth basic
+          dvc remote modify origin --local user "$DVC_REMOTE_USER"
+          dvc remote modify origin --local password "$DVC_REMOTE_PASSWORD"
+          dvc pull
+      - name: "Pipeline de equidad C1 → C3 (modelo aprobado y registrado)"
+        run: python -m fairgate run domains/davronov
+      - name: "Lotes de producción: semana 1 y semana 2 (con sesgo inyectado, escenario E5)"
+        run: python -m experiments.demo_lotes
+      - name: "Monitoreo en producción (C4); la alerta queda registrada"
+        run: python -m fairgate monitor domains/davronov data/demo/lote-semana1.csv data/demo/lote-semana2.csv
+        continue-on-error: true
+      - name: "Reporte de cumplimiento (PDF) desde el grafo"
+        run: python -m fairgate report domains/davronov
+      - name: "PC1: ¿qué contrato y regla bloquearon?"
+        run: python -m fairgate query domains/davronov PC1
+      - name: "PC2: ¿con qué lote se entrenó el modelo aprobado?"
+        run: python -m fairgate query domains/davronov PC2
+      - name: "PC4: ¿qué alertas de deriva hubo?"
+        run: python -m fairgate query domains/davronov PC4
+      - name: "PC5: ¿modelo base frente a remediado?"
+        run: python -m fairgate query domains/davronov PC5
+      - name: Guardar el reporte y el grafo
+        uses: actions/upload-artifact@v4
+        with:
+          name: reporte-y-grafo
+          path: |
+            reports/
+            lineage/
