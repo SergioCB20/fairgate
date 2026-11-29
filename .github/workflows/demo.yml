@@ -34,3 +34,15 @@ jobs:
         run: python -m experiments.demo_lotes
       - name: "Monitoreo en producción (C4)"
         run: python -m fairgate monitor domains/davronov data/demo/lote-semana1.csv data/demo/lote-semana2.csv
+      - name: "Grafo RDF (SHACL) y reporte de cumplimiento"
+        if: always()
+        run: python -m fairgate report domains/davronov
+      - name: Guardar el linaje, el grafo y el reporte
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linaje-grafo-y-reporte
+          path: |
+            mlflow.db
+            lineage/
+            reports/
