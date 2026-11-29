@@ -1,0 +1,36 @@
+# DEMO para la exposición final (rama demo-camila; no se fusiona con main).
+# Caso ilustrativo MiCrédito Ágil sobre el dataset Davronov.
+name: "Demo · Camila: ¿me entero a tiempo? (C4)"
+
+on:
+  push:
+    branches: [demo-camila]
+  workflow_dispatch:
+
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    env:
+      DVC_REMOTE_USER: ${{ secrets.DAGSHUB_USER }}
+      DVC_REMOTE_PASSWORD: ${{ secrets.DAGSHUB_TOKEN }}
+      FAIRGATE_COLOR: "1"
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Instalar fairgate
+        run: pip install -r requirements.lock.txt && pip install -e . --no-deps
+      - name: Descargar el dataset (DVC)
+        run: |
+          dvc remote modify origin --local auth basic
+          dvc remote modify origin --local user "$DVC_REMOTE_USER"
+          dvc remote modify origin --local password "$DVC_REMOTE_PASSWORD"
+          dvc pull
+      - name: "Pipeline de equidad C1 → C3 (modelo aprobado y registrado)"
+        run: python -m fairgate run domains/davronov
+      - name: "Lotes de producción: semana 1 y semana 2 (con sesgo inyectado, escenario E5)"
+        run: python -m experiments.demo_lotes
+      - name: "Monitoreo en producción (C4)"
+        run: python -m fairgate monitor domains/davronov data/demo/lote-semana1.csv data/demo/lote-semana2.csv
