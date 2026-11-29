@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import argparse
+import logging
+import os
 import sys
 from pathlib import Path
 
@@ -19,20 +21,62 @@ from .engine import DataNotAvailable, Session
 from .gates import check_contract, expected_cases
 
 
+# --------------------------------------------------------------------------- colores
+# Solo en una terminal interactiva; NO_COLOR desactiva y FAIRGATE_COLOR=1 fuerza (p. ej., al
+# redirigir la salida). No cambia el contenido de los mensajes, solo su color.
+_ANSI = {"ok": "32", "falla": "1;31", "warn": "1;33", "dim": "2", "cmd": "1;36"}
+
+
+def _color_enabled() -> bool:
+    if os.environ.get("NO_COLOR"):
+        return False
+    if os.environ.get("FAIRGATE_COLOR") == "1":
+        return True
+    return sys.stdout.isatty()
+
+
+def _c(text: str, kind: str) -> str:
+    return f"\033[{_ANSI[kind]}m{text}\033[0m" if _COLOR else text
+
+
+_COLOR = False
+
+
+def _c2_top_proxy(r) -> dict | None:
+    """C2: variable que más separa los grupos por sí sola en el paso responsable (ya registrada en
+    `details.by_step[*].top_proxies`; aquí solo se muestra)."""
+    step = r.details.get("step")
+    for s in r.details.get("by_step", []):
+        if s.get("step") == step and s.get("top_proxies"):
+            return s["top_proxies"][0]
+    return None
+
+
 def _print_result(res) -> None:
     status = "APRUEBA" if res.passed else "BLOQUEA"
-    print(f"\n== {res.contract_id} v{res.contract_version} · {res.subject} · {status}")
+    print("\n" + _c(f"== {res.contract_id} v{res.contract_version} · {res.subject} · {status}",
+                    "ok" if res.passed else "falla"))
     for r in res.rules:
         if not r.applicable:
-            print(f"   {r.key}: no aplica ({r.details.get('reason', '')})")
+            print(_c(f"   {r.key}: no aplica ({r.details.get('reason', '')})", "dim"))
             continue
         mark = "ok " if r.passed else ("WARN" if r.severity == "warn" else "FALLA")
-        print(f"   [{mark}] {r.message()}")
+        kind = "ok" if r.passed else ("warn" if r.severity == "warn" else "falla")
+        print(_c(f"   [{mark}] {r.message()}", kind))
         if not r.passed and "step" in r.details:
-            print(f"          paso responsable: {r.details['step']}")
+            print(_c(f"          paso responsable: {r.details['step']}", "warn"))
+            top = _c2_top_proxy(r)
+            if top:
+                print(_c(f"          variable más asociada: {top['feature']} (AUC {top['auc']:.4f})", "warn"))
 
 
 def main(argv: list[str] | None = None) -> int:
+    global _COLOR
+    _COLOR = _color_enabled()
+    if _COLOR and os.name == "nt":
+        os.system("")  # activa las secuencias ANSI en la consola de Windows
+    os.environ.setdefault("MLFLOW_LOGGING_LEVEL", "WARNING")  # sin los mensajes INFO de MLflow
+    logging.getLogger("mlflow").setLevel(logging.WARNING)
     parser = argparse.ArgumentParser(prog="fairgate")
     sub = parser.add_subparsers(dest="cmd", required=True)
     for name in ("validate", "run", "monitor", "export", "query", "report"):
@@ -75,9 +119,9 @@ def main(argv: list[str] | None = None) -> int:
             _print_result(res)
     blocked = next((o for o in outcomes if not o.passed), None)
     if blocked:
-        print(f"\nPipeline DETENIDO por {blocked.gate}.")
+        print("\n" + _c(f"Pipeline DETENIDO por {blocked.gate}.", "falla"))
         return 1
-    print("\nPipeline aprobado.")
+    print("\n" + _c("Pipeline aprobado.", "ok"))
     return 0
 
 
@@ -113,18 +157,27 @@ def _monitor(args, domain) -> int:
         _print_result(out.result)
         extra = out.result.extra
         if "rejections_explained" in extra:
-            print(f"   Razones de rechazo (SHAP): {extra['rejections_explained']} solicitantes rechazados explicados")
+            print(_c(f"   Razones de rechazo (SHAP): {extra['rejections_explained']} solicitantes rechazados explicados", "dim"))
         if extra["data_drift_alert"]:
             drifted = out.result.find(next(r.rule_id for r in out.result.rules if r.metric == "drift_share"), None)
-            print(f"   ALERTA de deriva de datos (warn): {', '.join(drifted.details['drifted'])}")
+            print(_c(f"   ALERTA de deriva de datos (warn): {', '.join(drifted.details['drifted'])}", "warn"))
         if extra["bias_drift_alert"]:
-            print("   ALERTA de deriva del sesgo: Trigger CT (reentrenamiento hacia la Zona 1)")
+            print(_c("   ALERTA de deriva del sesgo: Trigger CT (reentrenamiento hacia la Zona 1)", "warn"))
     n_alerts = sum(o.result.extra["bias_drift_alert"] for o in outcomes)
     print(f"\n{len(outcomes)} lotes evaluados · {n_alerts} con deriva del sesgo.")
     if monitor.trigger_ct:
-        print("Trigger CT: reentrenar el modelo.")
+        print(_c("Trigger CT: reentrenar el modelo.", "warn"))
         return 1
     return 0
+
+
+def _print_rows(rows) -> None:
+    """Una fila de resultado por bloque, un campo por línea."""
+    for i, row in enumerate(rows, 1):
+        items = list(row.items())
+        for j, (k, v) in enumerate(items):
+            lead = f"  [{i}] " if j == 0 else "      "
+            print(lead + (_c(f"{k}=", "dim") + str(v) if _COLOR else f"{k}={v}"))
 
 
 def _semantic(args, domain) -> int:
@@ -144,8 +197,7 @@ def _semantic(args, domain) -> int:
         print(f"Repositorio RDF: {len(repo.runs(dataset))} ejecuciones de '{dataset}'")
         print(f"\n{name}: {QUERIES[name][0]}")
         rows = repo.query(name, dataset)
-        for row in rows:
-            print("  " + " | ".join(f"{k}={v}" for k, v in row.items()))
+        _print_rows(rows)
         print(f"({len(rows)} resultados)")
         return 0
 
@@ -168,8 +220,7 @@ def _semantic(args, domain) -> int:
             return 2
         print(f"\n{name}: {QUERIES[name][0]}")
         rows = run_query(graph, name)
-        for row in rows:
-            print("  " + " | ".join(f"{k}={v}" for k, v in row.items()))
+        _print_rows(rows)
         print(f"({len(rows)} resultados)")
     elif args.cmd == "report":
         add_report_node(graph, run)
