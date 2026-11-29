@@ -30,3 +30,15 @@ jobs:
           dvc pull
       - name: "Pipeline de equidad C1 → C3 (el equipo agregó el estado civil)"
         run: python -m fairgate run domains/davronov
+      - name: "Grafo RDF (SHACL) y reporte de cumplimiento"
+        if: always()
+        run: python -m fairgate report domains/davronov
+      - name: Guardar el linaje, el grafo y el reporte
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linaje-grafo-y-reporte
+          path: |
+            mlflow.db
+            lineage/
+            reports/
