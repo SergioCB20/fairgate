@@ -45,10 +45,12 @@ jobs:
         run: python -m fairgate query domains/davronov PC4
       - name: "PC5: ¿modelo base frente a remediado?"
         run: python -m fairgate query domains/davronov PC5
-      - name: Guardar el reporte y el grafo
+      - name: Guardar el linaje, el grafo y el reporte
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: reporte-y-grafo
+          name: linaje-grafo-y-reporte
           path: |
-            reports/
+            mlflow.db
             lineage/
+            reports/
