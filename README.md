@@ -23,7 +23,7 @@ fairgate/            motor genérico
   semantic/          Zona 4: ontology.ttl, shapes.ttl (SHACL), export.py (MLflow → RDF),
                      queries.py (PC1–PC5 en SPARQL), report.py (reporte PDF desde el grafo),
                      store.py (repositorio RDF: una ejecución por grafo con nombre)
-  cli.py             `python -m fairgate validate|run|monitor|export|query|report <dominio>`
+  cli.py             `python -m fairgate validate|run|monitor|explain|export|query|report <dominio>`
 domains/davronov/    dataset.yaml + contratos c1.yaml, c2.yaml, c3.yaml, c4.yaml
 domains/hmda/        caso de generalización (E6): HMDA de Delaware, 2022 (referencia) y 2023 (producción)
 docs/adr/            decisiones de diseño (ADR-001 a ADR-020), citadas en el código y los contratos
@@ -80,6 +80,24 @@ El monitor carga la última versión de `<dataset>-scoring` desde el registro de
 Con `--no-lineage`, el pipeline se ejecuta en memoria y se despliega el modelo que aprueba el C3. Davronov no tiene marcas temporales, así que la operación es **simulada**: los lotes son particiones aleatorias del conjunto de prueba, sin deriva inyectada (escenario de control). Su número se declara en `c4.yaml` (`params.batches`).
 
 Cada ejecución de compuerta se registra en MLflow (`mlflow.db`): parámetros del contrato, hash del lote, valor e intervalo de cada regla, resultado y el JSON completo. El modelo aprobado se registra como `davronov-scoring`. Para ver el registro: `mlflow ui --backend-store-uri sqlite:///mlflow.db`. Para desactivarlo: `FAIRGATE_LINEAGE=0`.
+
+### Reporte de un solicitante (Ley N.° 31814)
+
+```bash
+python -m fairgate explain domains/davronov lote1.csv              # el primer rechazado del lote
+python -m fairgate explain domains/davronov lote1.csv --fila 210   # una fila concreta (desde 1)
+python -m fairgate explain domains/davronov lote1.csv --id <seudónimo>  # requiere FAIRGATE_PSEUDONYM_KEY
+```
+
+Genera `reports/solicitante-<seudónimo>.pdf`, de una página, para explicar una decisión a la persona afectada. El Reglamento de la Ley N.° 31814 (D.S. N.° 115-2025-PCM) considera la evaluación crediticia un uso de riesgo alto (art. 24.1, literal g) y exige explicar el resultado al afectado con los criterios y factores clave, en lenguaje accesible (art. 25.3). El reporte (`fairgate/applicant_report.py`) usa el mismo scorer y el mismo explicador SHAP que la operación, e incluye:
+
+- el puntaje (probabilidad del resultado favorable) frente al punto de corte (0,50);
+- las variables que bajaron y subieron el puntaje, con su valor y su peso relativo (se omiten los aportes menores al 1 %);
+- los atributos protegidos que el modelo no recibe y los controles que pasó (C1 a C3);
+- el derecho a pedir revisión humana (art. 31.4);
+- datos de control para la entidad y el auditor: seudónimo, fila, hash del lote, estado del lote en el C4, ejecución del modelo en MLflow, lote de entrenamiento y versión de los contratos.
+
+No registra nada en MLflow. Los factores describen cómo se formó el puntaje, no causas, y el reporte es evidencia técnica: no certifica el cumplimiento legal. Este reporte se agregó después de la versión final de la tesis, por recomendación del jurado.
 
 ### Trazabilidad semántica (Zona 4)
 

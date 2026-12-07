@@ -94,9 +94,17 @@ def main(argv: list[str] | None = None) -> int:
                            help="consultar todas las ejecuciones del repositorio RDF, no solo la última")
         if name in ("export", "query", "report"):
             p.add_argument("--run-id", default=None, help="ejecución del pipeline en MLflow (por defecto, la última)")
+    p = sub.add_parser("explain", help="reporte de scoring de un solicitante (art. 25.3, Reglamento Ley 31814)")
+    p.add_argument("domain")
+    p.add_argument("batch", help="CSV del lote de producción en que se evaluó la solicitud")
+    p.add_argument("--fila", type=int, default=None, help="fila del lote, desde 1 (por defecto, el primer rechazado)")
+    p.add_argument("--id", dest="pseudo_id", default=None, help="seudónimo del solicitante (requiere la clave configurada)")
+    p.add_argument("--no-lineage", action="store_true", help="ejecutar el pipeline en memoria en vez de usar el registro")
     args = parser.parse_args(argv)
 
     domain = load_domain(args.domain)
+    if args.cmd == "explain":
+        return _explain(args, domain)
     if args.cmd in ("export", "query", "report"):
         return _semantic(args, domain)
     if args.cmd == "monitor":
@@ -128,18 +136,12 @@ def main(argv: list[str] | None = None) -> int:
 def _monitor(args, domain) -> int:
     """Zona 3. Con linaje, el modelo se carga del registro de MLflow (Trigger CD); sin linaje, se
     ejecuta el pipeline en memoria y se despliega el modelo que apruebe el C3."""
-    from .monitoring import Monitor, MonitorError, read_batch, simulate_batches
+    from .monitoring import MonitorError, read_batch, simulate_batches
 
     try:
-        if args.no_lineage:
-            session = Session(domain, log_lineage=False)
-            blocked = next((o for o in session.run() if not o.passed), None)
-            if blocked:
-                print(f"Pipeline DETENIDO por {blocked.gate}: no hay modelo que desplegar.", file=sys.stderr)
-                return 1
-            monitor = Monitor.from_session(session, log_lineage=False)
-        else:
-            monitor = Monitor.from_registry(domain)
+        monitor = _build_monitor(args, domain)
+        if monitor is None:
+            return 1
         if args.batches:
             batches = [read_batch(b, domain) for b in args.batches]
         else:
@@ -168,6 +170,48 @@ def _monitor(args, domain) -> int:
     if monitor.trigger_ct:
         print(_c("Trigger CT: reentrenar el modelo.", "warn"))
         return 1
+    return 0
+
+
+def _build_monitor(args, domain):
+    """Modelo desplegado: del registro de MLflow (Trigger CD) o, sin linaje, del pipeline en memoria."""
+    from .monitoring import Monitor
+
+    if not args.no_lineage:
+        return Monitor.from_registry(domain)
+    session = Session(domain, log_lineage=False)
+    blocked = next((o for o in session.run() if not o.passed), None)
+    if blocked:
+        print(f"Pipeline DETENIDO por {blocked.gate}: no hay modelo que desplegar.", file=sys.stderr)
+        return None
+    return Monitor.from_session(session, log_lineage=False)
+
+
+def _explain(args, domain) -> int:
+    """Reporte de scoring de un solicitante: puntaje, umbral, factores a favor y en contra y garantías."""
+    from .applicant_report import ApplicantNotFound, explain_applicant, write_pdf
+    from .monitoring import MonitorError, read_batch
+    from .semantic.report import load_labels
+
+    try:
+        monitor = _build_monitor(args, domain)
+        if monitor is None:
+            return 1
+        exp = explain_applicant(monitor, read_batch(args.batch, domain), row=args.fila, pseudo_id=args.pseudo_id)
+    except (MonitorError, DataNotAvailable, ApplicantNotFound) as e:
+        print(e, file=sys.stderr)
+        return 2
+    labels = load_labels(domain.path)
+    name = lambda f: labels["variables"].get(f, f)  # noqa: E731
+    verdict = _c("APROBADA", "ok") if exp.approved else _c("RECHAZADA", "falla")
+    print(f"Solicitante {exp.pseudo_id} (fila {exp.row} de {exp.batch_id}): {verdict}")
+    print(f"   Puntaje {exp.score:.2f} · punto de corte {exp.threshold:.2f}")
+    for title, items in (("Bajaron el puntaje", exp.against), ("Subieron el puntaje", exp.in_favor)):
+        if items:
+            print(f"   {title}: " + ", ".join(f"{name(f.feature)} ({100 * f.weight:.0f} %)" for f in items))
+    print(_c(f"   No se usaron: {', '.join(name(p) for p in exp.protected)}", "dim"))
+    pdf = write_pdf(exp, PROJECT_ROOT / "reports" / f"solicitante-{exp.pseudo_id}.pdf", labels)
+    print(f"Reporte del solicitante: {pdf}")
     return 0
 
 
